@@ -78,7 +78,11 @@ func fdReadVec(fd int, bufs [][]byte, control []byte, peek bool, maxlen int64) (
 //
 // If the total length of bufs is > maxlen && truncate, fdWriteVec will do
 // a partial write and err will indicate why the message was truncated.
-func fdWriteVec(fd int, bufs [][]byte, maxlen int64, truncate bool, creds bool) (int64, int64, error) {
+//
+// If creds is true, fdWriteVec attaches the credentials of the owner of fd. If
+// the host does not allow that and credsOptional is true, it sends the message
+// without them.
+func fdWriteVec(fd int, bufs [][]byte, maxlen int64, truncate, creds, credsOptional bool) (int64, int64, error) {
 	length, iovecs, intermediate, err := buildIovec(bufs, maxlen, truncate)
 	if err != nil && len(iovecs) == 0 {
 		// No partial write to do, return error immediately.
@@ -99,41 +103,42 @@ func fdWriteVec(fd int, bufs [][]byte, maxlen int64, truncate bool, creds bool) 
 	sentWithCreds := false
 	if creds {
 		// We can't pass arbitrary application credentials to the host. Pass the
-		// sentry's credentials when possible; otherwise omit SCM_CREDENTIALS so
-		// the peer uses SO_PEERCRED from connect() (required for D-Bus under
-		// DirectFS when the sentry lacks CAP_SETUID/CAP_SETGID or targets a
-		// root-owned socket such as the system bus).
+		// owner of fd instead, if the sentry may. It may not if the owner is
+		// root, or if the sentry runs as another user without
+		// CAP_SETUID/CAP_SETGID, as it does with directfs.
 		//
 		// Collect owner information for fd. Gete(uid|gid) are forbidden by the
 		// sentry's seccomp filters.
 		s := unix.Stat_t{}
-		if err := unix.Fstat(fd, &s); err == nil && s.Uid != 0 && s.Gid != 0 {
-			if pid, _, pidErr := unix.RawSyscall(unix.SYS_GETPID, 0, 0, 0); pidErr == 0 {
-				cmsgSlice := make([]byte, unix.CmsgSpace(unix.SizeofUcred))
-				cmsg := (*unix.Cmsghdr)(unsafe.Pointer(&cmsgSlice[0]))
-				cmsg.Level = unix.SOL_SOCKET
-				cmsg.Type = unix.SCM_CREDENTIALS
-				cmsgLen := unix.CmsgLen(unix.SizeofUcred)
-				cmsg.SetLen(cmsgLen)
-				cmsgData := (*unix.Ucred)(unsafe.Pointer(&cmsgSlice[unix.CmsgLen(0)]))
-				*cmsgData = unix.Ucred{Pid: int32(pid), Uid: s.Uid, Gid: s.Gid}
-
-				msg.Control = &cmsgSlice[0]
-				msg.SetControllen(cmsgLen)
-				sentWithCreds = true
-			} else {
-				usingRootCredsLogger.Warningf("Failed to get PID for SCM_CREDENTIALS (%v); omitting control message", pidErr)
+		if err := unix.Fstat(fd, &s); err != nil {
+			return 0, length, err
+		}
+		if s.Uid != 0 && s.Gid != 0 {
+			pid, _, err := unix.RawSyscall(unix.SYS_GETPID, 0, 0, 0)
+			if err != 0 {
+				return 0, length, err
 			}
-		} else {
-			usingRootCredsLogger.Warningf("Omitting SCM_CREDENTIALS for host socket (uid=%d gid=%d); falling back to SO_PEERCRED", s.Uid, s.Gid)
+			cmsgSlice := make([]byte, unix.CmsgSpace(unix.SizeofUcred))
+			cmsg := (*unix.Cmsghdr)(unsafe.Pointer(&cmsgSlice[0]))
+			cmsg.Level = unix.SOL_SOCKET
+			cmsg.Type = unix.SCM_CREDENTIALS
+			cmsgLen := unix.CmsgLen(unix.SizeofUcred)
+			cmsg.SetLen(cmsgLen)
+			cmsgData := (*unix.Ucred)(unsafe.Pointer(&cmsgSlice[unix.CmsgLen(0)]))
+			*cmsgData = unix.Ucred{Pid: int32(pid), Uid: s.Uid, Gid: s.Gid}
+
+			msg.Control = &cmsgSlice[0]
+			msg.SetControllen(cmsgLen)
+			sentWithCreds = true
+		} else if !credsOptional {
+			usingRootCredsLogger.Warningf("gVisor does not support setting UID or GID to root in SCM credentials sent from the sentry")
+			return 0, length, unix.EINVAL
 		}
 	}
 
 	n, _, e := unix.RawSyscall(unix.SYS_SENDMSG, uintptr(fd), uintptr(unsafe.Pointer(&msg)), unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)
-	if sentWithCreds && shouldRetryWithoutCreds(e) {
-		// Retry once without SCM_CREDENTIALS if the host kernel rejected the
-		// ancillary credential block (e.g. EPERM when sentry creds differ from
-		// the connected socket's owner under DirectFS).
+	if sentWithCreds && credsOptional && shouldRetryWithoutCreds(e) {
+		// Nothing was sent. Retry once without SCM_CREDENTIALS.
 		msg.Control = nil
 		msg.SetControllen(0)
 		n, _, e = unix.RawSyscall(unix.SYS_SENDMSG, uintptr(fd), uintptr(unsafe.Pointer(&msg)), unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL)

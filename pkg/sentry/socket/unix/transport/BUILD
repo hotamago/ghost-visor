@@ -118,6 +118,7 @@ go_test(
     ],
     embed = [":transport"],
     deps = [
+        "//pkg/abi/linux",
         "//pkg/context",
         "//pkg/syserr",
         "//pkg/waiter",

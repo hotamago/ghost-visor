@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+	"gvisor.dev/gvisor/pkg/abi/linux"
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/syserr"
 	"gvisor.dev/gvisor/pkg/waiter"
@@ -208,6 +209,18 @@ func TestShouldRetryWithoutCreds(t *testing.T) {
 	}
 }
 
+func TestCredsOptionalOnlyWithPeerCred(t *testing.T) {
+	for stype, want := range map[linux.SockType]bool{
+		linux.SOCK_STREAM:    true,
+		linux.SOCK_SEQPACKET: true,
+		linux.SOCK_DGRAM:     false,
+	} {
+		if got := credsOptional(stype); got != want {
+			t.Errorf("credsOptional(%v) = %t, want %t", stype, got, want)
+		}
+	}
+}
+
 func TestHostWriteVecCredsFallback(t *testing.T) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	if err != nil {
@@ -217,7 +230,7 @@ func TestHostWriteVecCredsFallback(t *testing.T) {
 	defer unix.Close(fds[1])
 
 	payload := []byte("AUTH EXTERNAL\r\n")
-	n, total, err := fdWriteVec(fds[0], [][]byte{payload}, 4096, true, true)
+	n, total, err := fdWriteVec(fds[0], [][]byte{payload}, 4096, true, true, true)
 	if err != nil {
 		t.Fatalf("fdWriteVec with creds failed: %v", err)
 	}

@@ -217,7 +217,7 @@ func (c *HostSender) Send(ctx context.Context, data [][]byte, controlMessages Co
 	// only as much of the message as fits in the send buffer.
 	truncate := c.stype == linux.SOCK_STREAM
 
-	n, totalLen, err := fdWriteVec(c.fd, data, c.SendMaxQueueSize(), truncate, controlMessages.Credentials != nil)
+	n, totalLen, err := fdWriteVec(c.fd, data, c.SendMaxQueueSize(), truncate, controlMessages.Credentials != nil, credsOptional(c.stype))
 	if n < totalLen && err == nil {
 		// The host only returns a short write if it would otherwise
 		// block (and only for stream sockets).
@@ -233,6 +233,19 @@ func (c *HostSender) Send(ctx context.Context, data [][]byte, controlMessages Co
 	// There is no need for the callee to call NotifyDataReady because fdWriteVec
 	// uses the host's sendmsg(2) and the host kernel's queue.
 	return n, false, syserr.FromError(err)
+}
+
+// credsOptional returns whether a message that the application sent with
+// SCM_CREDENTIALS may reach the host without them.
+//
+// The peer of a connected socket can use SO_PEERCRED, which reports the
+// application's user because the gofer connects with its credentials. D-Bus
+// does so. The receiver of a datagram has nothing but SCM_CREDENTIALS, and the
+// host fills in the sentry's own user, which can be root, if they are missing.
+// Failing the send is better than having the receiver mistake the sender for
+// another user.
+func credsOptional(stype linux.SockType) bool {
+	return stype == linux.SOCK_STREAM || stype == linux.SOCK_SEQPACKET
 }
 
 // NotifyDataReady implements Sender.NotifyDataReady.
