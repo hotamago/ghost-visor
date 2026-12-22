@@ -15,6 +15,7 @@
 package time
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -432,7 +433,7 @@ func TestErrorCorrection(t *testing.T) {
 
 func TestGetTimeStaleExtrapolationResetsMonotonic(t *testing.T) {
 	// Host CLOCK_MONOTONIC stayed at 1000 while TSC jumped 10s (s2idle).
-	c := newTestCalibratedClock([]sample{{ref: 1000}}, []TSCValue{10_000_000_000})
+	c := newTestCalibratedClock([]sample{{before: 10_000_000_000, after: 10_000_000_000, ref: 1000}}, []TSCValue{10_000_000_000})
 	c.ref.clockID = Monotonic
 	c.mu.Lock()
 	c.seq.BeginWrite()
@@ -450,6 +451,38 @@ func TestGetTimeStaleExtrapolationResetsMonotonic(t *testing.T) {
 	}
 	if params, ok := c.Params(); ok || params != (Parameters{}) {
 		t.Errorf("Params = %+v, %t after stale extrapolation, want zero, false", params, ok)
+	}
+}
+
+// TestGetTimeLateUpdateKeepsCalibration checks that a late Update alone, without
+// a host suspend, neither resets the clock nor steps it backwards.
+func TestGetTimeLateUpdateKeepsCalibration(t *testing.T) {
+	const cycles = 5_000_000_000
+	for _, clockID := range []ClockID{Monotonic, MonotonicRaw} {
+		for _, errNS := range []ReferenceNS{-10_000_000, 0, 10_000_000} {
+			t.Run(fmt.Sprintf("%v/%v", clockID, errNS), func(t *testing.T) {
+				c := newTestCalibratedClock([]sample{{before: cycles, after: cycles, ref: 1000 + cycles + errNS}}, []TSCValue{cycles})
+				c.ref.clockID = clockID
+				want := Parameters{Frequency: 1_000_000_000, BaseRef: 1000}
+				c.mu.Lock()
+				c.seq.BeginWrite()
+				c.ready = true
+				c.params = want
+				c.seq.EndWrite()
+				c.mu.Unlock()
+
+				got, err := c.GetTime()
+				if err != nil {
+					t.Fatalf("GetTime: %v", err)
+				}
+				if got != 1000+cycles {
+					t.Errorf("GetTime = %d, want extrapolated time %d", got, 1000+cycles)
+				}
+				if params, ok := c.Params(); !ok || params != want {
+					t.Errorf("Params = %+v, %t, want %+v, true", params, ok, want)
+				}
+			})
+		}
 	}
 }
 

@@ -86,6 +86,11 @@ inline struct params* get_params() {
 namespace vdso {
 
 const uint64_t kNsecsPerSec = 1000000000UL;
+
+// Extrapolate the monotonic clocks at most this far from their calibration.
+// Past it, the sandbox kernel must check whether the host was suspended, which
+// stops its monotonic clock but not the TSC. It must be kept in sync with
+// MaxExtrapolationInterval in pkg/sentry/time/parameters.go.
 const uint64_t kMaxExtrapolationNs = 3 * kNsecsPerSec;
 
 inline struct timespec ns_to_timespec(uint64_t ns) {

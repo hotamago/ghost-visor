@@ -58,12 +58,17 @@ const (
 	//    correct large errors over a single update interval.
 	MaxClockError = ReferenceNS(ApproxUpdateInterval) / 4
 
-	// MaxExtrapolationInterval bounds how far CalibratedClock may extrapolate
-	// from BaseCycles for monotonic clocks. Normally Update runs every
-	// ApproxUpdateInterval (1s); a much larger TSC delta indicates a host
-	// suspend (e.g., s2idle with nonstop_tsc where TSC keeps ticking while
-	// host CLOCK_MONOTONIC pauses). Refusing to extrapolate prevents
-	// poisoning Timekeeper.monotonicLowerBound by +T_sleep.
+	// MaxExtrapolationInterval is how far a calibration of a monotonic clock
+	// may be extrapolated without checking it against the reference clock.
+	//
+	// Update normally runs every ApproxUpdateInterval. A much older calibration
+	// means that the updater is late, or that the host was suspended: with
+	// s2idle and a nonstop TSC, the TSC keeps counting while the host's
+	// CLOCK_MONOTONIC stops. Extrapolating across a suspend would return a time
+	// ahead of the reference clock by the time spent suspended, and
+	// Timekeeper's lower bound would then stop monotonic time for as long.
+	//
+	// It must be kept in sync with kMaxExtrapolationNs in vdso/vdso_time.cc.
 	MaxExtrapolationInterval = 3 * ApproxUpdateInterval
 )
 
@@ -110,6 +115,23 @@ func (p Parameters) ComputeTime(nowCycles TSCValue) (int64, bool) {
 	// 500MHz.
 	diffNS, ok := muldiv64(uint64(diffCycles), uint64(time.Second.Nanoseconds()), p.Frequency)
 	return int64(uint64(p.BaseRef) + diffNS), ok
+}
+
+// matches returns whether p predicts the reference time of s with an error
+// below MaxClockError.
+//
+// s.ref was read at an unknown point between s.before and s.after, so only the
+// error that no point in this range can explain counts.
+func (p Parameters) matches(s sample) bool {
+	min, ok := p.ComputeTime(s.before)
+	if !ok {
+		return false
+	}
+	max, ok := p.ComputeTime(s.after)
+	if !ok {
+		return false
+	}
+	return ReferenceNS(min)-s.ref < MaxClockError && s.ref-ReferenceNS(max) < MaxClockError
 }
 
 // errorAdjust returns a new Parameters struct "adjusted" that satisfies:

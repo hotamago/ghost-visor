@@ -193,10 +193,16 @@ func (s *sampler) Sample() error {
 	return nil
 }
 
+// RawSample returns a single sample without storing it. Its overhead is not
+// bounded.
+func (s *sampler) RawSample() (sample, error) {
+	return s.clocks.Sample(s.clockID)
+}
+
 // Syscall returns the current raw reference time without storing TSC
 // samples.
 func (s *sampler) Syscall() (ReferenceNS, error) {
-	sample, err := s.clocks.Sample(s.clockID)
+	sample, err := s.RawSample()
 	if err != nil {
 		return 0, err
 	}

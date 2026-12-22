@@ -122,6 +122,12 @@ func (c *CalibratedClock) resetLocked(str string, v ...any) {
 	metric.WeirdnessMetric.Increment(&metric.WeirdnessTypeTimeFallback)
 }
 
+// isMonotonic returns whether the reference clock is a host clock that stops
+// while the host is suspended.
+func (c *CalibratedClock) isMonotonic() bool {
+	return c.ref.clockID == Monotonic || c.ref.clockID == MonotonicRaw
+}
+
 // updateParams updates the timekeeping parameters based on the passed
 // parameters.
 //
@@ -228,16 +234,12 @@ func (c *CalibratedClock) Update(parked bool) (Parameters, bool) {
 		return Parameters{}, false
 	}
 
-	if parked && c.ready && c.params.Frequency > 0 && (c.ref.clockID == Monotonic || c.ref.clockID == MonotonicRaw) {
-		prevFreq := c.params.Frequency
-		projected, ok := c.params.ComputeTime(newest.after)
-		freqCorrupted := freq > prevFreq*2 || freq < prevFreq/2
-		driftTooLarge := !ok || (ReferenceNS(projected)-newest.ref).Magnitude() >= MaxClockError
-		if freqCorrupted || driftTooLarge {
-			log.Warningf("Clock(%v): parked update rejected: freq %v Hz -> %v Hz, projected %v vs ref %v", c.ref.clockID, prevFreq, freq, projected, newest.ref)
-			c.resetLocked("Extreme clock error after parked period.")
-			return Parameters{}, false
-		}
+	if parked && c.ready && c.isMonotonic() && !c.params.matches(newest) {
+		// updateParams replaces the calibration without checking for errors
+		// after a parked period. If the host was suspended meanwhile, the TSC
+		// advanced without the reference clock, so freq is far too high.
+		c.resetLocked("Clock error after a parked period (host suspend?). params = %+v, freq = %v, newest = %+v.", c.params, freq, newest)
+		return Parameters{}, false
 	}
 
 	c.updateParams(Parameters{
@@ -280,25 +282,38 @@ func (c *CalibratedClock) GetTime() (int64, error) {
 		}
 
 		v, ok := params.ComputeTime(now)
-		stale := ok && (c.ref.clockID == Monotonic || c.ref.clockID == MonotonicRaw) &&
-			ReferenceNS(v)-params.BaseRef > ReferenceNS(MaxExtrapolationInterval)
+		stale := ok && c.isMonotonic() && ReferenceNS(v)-params.BaseRef > ReferenceNS(MaxExtrapolationInterval)
 		if !ok || stale {
-			// The calibrated computation overflowed or extrapolated past
-			// MaxExtrapolationInterval (e.g., host s2idle with nonstop_tsc).
-			// Reset and fall back to the reference clock.
+			// The calibrated computation overflowed, or the calibration is
+			// older than MaxExtrapolationInterval: either the host was
+			// suspended, or Update is just running late.
 			c.mu.Lock()
+			samp, err := c.ref.RawSample()
+			if err != nil {
+				c.mu.Unlock()
+				return 0, err
+			}
+			if stale && params.matches(samp) {
+				// Update is late, but the calibration still tracks the
+				// reference clock. Keep using it, as the VDSO did until now:
+				// the reference clock can be slightly behind the
+				// extrapolated time, so switching to it could step the time
+				// backwards.
+				c.mu.Unlock()
+				return v, nil
+			}
+			// Reset only if the failing calibration is still current.
 			if c.ready && c.params == params {
 				c.seq.BeginWrite()
 				if stale {
-					c.resetLocked("Stale monotonic TSC extrapolation (delta=%v ns). params = %+v, now = %v.", ReferenceNS(v)-params.BaseRef, params, now)
+					c.resetLocked("Monotonic TSC extrapolation of %v ns does not match the reference clock (host suspend?). params = %+v, now = %v, ref = %v.", ReferenceNS(v)-params.BaseRef, params, now, samp.ref)
 				} else {
 					c.resetLocked("Time computation overflowed. params = %+v, now = %v.", params, now)
 				}
 				c.seq.EndWrite()
 			}
-			now, err := c.ref.Syscall()
 			c.mu.Unlock()
-			return int64(now), err
+			return int64(samp.ref), nil
 		}
 		return v, nil
 	}
