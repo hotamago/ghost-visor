@@ -3306,6 +3306,10 @@ func (s *Sandbox) chownStdios(conf *config.Config, stdios []*os.File) error {
 		panic(fmt.Sprintf("sandbox UID/GID is not set: %d/%d", s.UID, s.GID))
 	}
 	for _, file := range stdios {
+		if fi, err := file.Stat(); err == nil && fi.Mode().IsRegular() {
+			log.Debugf("Skipping chown for regular stdio file %q", file.Name())
+			continue
+		}
 		log.Debugf("Changing %q ownership to %d/%d", file.Name(), s.UID, s.GID)
 		if err := file.Chown(s.UID, s.GID); err != nil {
 			if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EROFS) {

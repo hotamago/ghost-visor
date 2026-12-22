@@ -57,6 +57,14 @@ const (
 	//  * Avoids unreasonably large frequency adjustments required to
 	//    correct large errors over a single update interval.
 	MaxClockError = ReferenceNS(ApproxUpdateInterval) / 4
+
+	// MaxExtrapolationInterval bounds how far CalibratedClock may extrapolate
+	// from BaseCycles for monotonic clocks. Normally Update runs every
+	// ApproxUpdateInterval (1s); a much larger TSC delta indicates a host
+	// suspend (e.g., s2idle with nonstop_tsc where TSC keeps ticking while
+	// host CLOCK_MONOTONIC pauses). Refusing to extrapolate prevents
+	// poisoning Timekeeper.monotonicLowerBound by +T_sleep.
+	MaxExtrapolationInterval = 3 * ApproxUpdateInterval
 )
 
 // Parameters are the timekeeping parameters needed to compute the current

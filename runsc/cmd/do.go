@@ -794,6 +794,20 @@ func makeFile(dest, content string, spec *specs.Spec) (string, error) {
 		return "", err
 	}
 	if _, err := tmpFile.WriteString(content); err != nil {
+		_ = tmpFile.Close()
+		if err := os.Remove(tmpFile.Name()); err != nil {
+			log.Warningf("Failed to remove %q: %v", tmpFile.Name(), err)
+		}
+		return "", err
+	}
+	if err := tmpFile.Chmod(0644); err != nil {
+		_ = tmpFile.Close()
+		if err := os.Remove(tmpFile.Name()); err != nil {
+			log.Warningf("Failed to remove %q: %v", tmpFile.Name(), err)
+		}
+		return "", err
+	}
+	if err := tmpFile.Close(); err != nil {
 		if err := os.Remove(tmpFile.Name()); err != nil {
 			log.Warningf("Failed to remove %q: %v", tmpFile.Name(), err)
 		}

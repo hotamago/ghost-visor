@@ -228,6 +228,18 @@ func (c *CalibratedClock) Update(parked bool) (Parameters, bool) {
 		return Parameters{}, false
 	}
 
+	if parked && c.ready && c.params.Frequency > 0 && (c.ref.clockID == Monotonic || c.ref.clockID == MonotonicRaw) {
+		prevFreq := c.params.Frequency
+		projected, ok := c.params.ComputeTime(newest.after)
+		freqCorrupted := freq > prevFreq*2 || freq < prevFreq/2
+		driftTooLarge := !ok || (ReferenceNS(projected)-newest.ref).Magnitude() >= MaxClockError
+		if freqCorrupted || driftTooLarge {
+			log.Warningf("Clock(%v): parked update rejected: freq %v Hz -> %v Hz, projected %v vs ref %v", c.ref.clockID, prevFreq, freq, projected, newest.ref)
+			c.resetLocked("Extreme clock error after parked period.")
+			return Parameters{}, false
+		}
+	}
+
 	c.updateParams(Parameters{
 		Frequency:  freq,
 		BaseRef:    newest.ref,
@@ -268,14 +280,20 @@ func (c *CalibratedClock) GetTime() (int64, error) {
 		}
 
 		v, ok := params.ComputeTime(now)
-		if !ok {
-			// The calibrated computation overflowed. Fall back to the
-			// reference clock.
+		stale := ok && (c.ref.clockID == Monotonic || c.ref.clockID == MonotonicRaw) &&
+			ReferenceNS(v)-params.BaseRef > ReferenceNS(MaxExtrapolationInterval)
+		if !ok || stale {
+			// The calibrated computation overflowed or extrapolated past
+			// MaxExtrapolationInterval (e.g., host s2idle with nonstop_tsc).
+			// Reset and fall back to the reference clock.
 			c.mu.Lock()
-			// Reset only if the overflowing calibration is still current.
 			if c.ready && c.params == params {
 				c.seq.BeginWrite()
-				c.resetLocked("Time computation overflowed. params = %+v, now = %v.", params, now)
+				if stale {
+					c.resetLocked("Stale monotonic TSC extrapolation (delta=%v ns). params = %+v, now = %v.", ReferenceNS(v)-params.BaseRef, params, now)
+				} else {
+					c.resetLocked("Time computation overflowed. params = %+v, now = %v.", params, now)
+				}
 				c.seq.EndWrite()
 			}
 			now, err := c.ref.Syscall()

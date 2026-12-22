@@ -430,6 +430,50 @@ func TestErrorCorrection(t *testing.T) {
 	}
 }
 
+func TestGetTimeStaleExtrapolationResetsMonotonic(t *testing.T) {
+	// Host CLOCK_MONOTONIC stayed at 1000 while TSC jumped 10s (s2idle).
+	c := newTestCalibratedClock([]sample{{ref: 1000}}, []TSCValue{10_000_000_000})
+	c.ref.clockID = Monotonic
+	c.mu.Lock()
+	c.seq.BeginWrite()
+	c.ready = true
+	c.params = Parameters{Frequency: 1_000_000_000, BaseRef: 1000, BaseCycles: 0}
+	c.seq.EndWrite()
+	c.mu.Unlock()
+
+	got, err := c.GetTime()
+	if err != nil {
+		t.Fatalf("GetTime: %v", err)
+	}
+	if got != 1000 {
+		t.Errorf("GetTime = %d, want 1000 from reference clock syscall", got)
+	}
+	if params, ok := c.Params(); ok || params != (Parameters{}) {
+		t.Errorf("Params = %+v, %t after stale extrapolation, want zero, false", params, ok)
+	}
+}
+
+func TestUpdateParkedRejectsSuspendDrift(t *testing.T) {
+	c := newTestCalibratedClock([]sample{
+		{before: 0, after: 1, ref: 0},
+		{before: 1_000_000_000, after: 1_000_000_001, ref: 1_000_000_000},
+		// Simulate 60s s2idle where nonstop_tsc advanced by 60s while
+		// CLOCK_MONOTONIC paused and only ticked 1s between samples.
+		{before: 62_000_000_000, after: 62_000_000_001, ref: 2_000_000_000},
+	}, nil)
+	c.ref.clockID = Monotonic
+
+	if _, ready := c.Update(false); ready {
+		t.Fatalf("first Update ready = true, want false")
+	}
+	if _, ready := c.Update(false); !ready {
+		t.Fatalf("second Update ready = false, want true")
+	}
+	if params, ready := c.Update(true); ready || params != (Parameters{}) {
+		t.Errorf("parked Update after suspend drift = %+v, %t, want zero, false", params, ready)
+	}
+}
+
 func BenchmarkCalibratedClockGetTime(b *testing.B) {
 	b.Run("Calibrated", func(b *testing.B) {
 		c := NewCalibratedClock(Monotonic)

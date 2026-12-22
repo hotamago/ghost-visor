@@ -86,6 +86,7 @@ inline struct params* get_params() {
 namespace vdso {
 
 const uint64_t kNsecsPerSec = 1000000000UL;
+const uint64_t kMaxExtrapolationNs = 3 * kNsecsPerSec;
 
 inline struct timespec ns_to_timespec(uint64_t ns) {
   struct timespec ts;
@@ -163,8 +164,13 @@ int ClockMonotonic(struct timespec* ts) {
     return sys_clock_gettime(CLOCK_MONOTONIC, ts);
   }
 
-  *ts = ns_to_timespec(
-      compute_time(base_ref, base_cycles, frequency, now_cycles));
+  int64_t delta_cycles =
+      (now_cycles < base_cycles) ? 0 : now_cycles - base_cycles;
+  uint64_t delta_ns = cycles_to_ns(frequency, delta_cycles);
+  if (delta_ns > kMaxExtrapolationNs) {
+    return sys_clock_gettime(CLOCK_MONOTONIC, ts);
+  }
+  *ts = ns_to_timespec(base_ref + delta_ns);
   return 0;
 }
 
@@ -195,8 +201,13 @@ int ClockBoottime(struct timespec* ts) {
     return sys_clock_gettime(CLOCK_BOOTTIME, ts);
   }
 
-  *ts = ns_to_timespec(
-      compute_time(base_ref, base_cycles, frequency, now_cycles) + offset);
+  int64_t delta_cycles =
+      (now_cycles < base_cycles) ? 0 : now_cycles - base_cycles;
+  uint64_t delta_ns = cycles_to_ns(frequency, delta_cycles);
+  if (delta_ns > kMaxExtrapolationNs) {
+    return sys_clock_gettime(CLOCK_BOOTTIME, ts);
+  }
+  *ts = ns_to_timespec(base_ref + delta_ns + offset);
   return 0;
 }
 
@@ -237,8 +248,13 @@ int ClockMonotonicRaw(struct timespec* ts) {
     return sys_clock_gettime(CLOCK_MONOTONIC_RAW, ts);
   }
 
-  *ts = ns_to_timespec(
-      compute_time(base_ref, base_cycles, frequency, now_cycles));
+  int64_t delta_cycles =
+      (now_cycles < base_cycles) ? 0 : now_cycles - base_cycles;
+  uint64_t delta_ns = cycles_to_ns(frequency, delta_cycles);
+  if (delta_ns > kMaxExtrapolationNs) {
+    return sys_clock_gettime(CLOCK_MONOTONIC_RAW, ts);
+  }
+  *ts = ns_to_timespec(base_ref + delta_ns);
   return 0;
 }
 

@@ -1,0 +1,94 @@
+name: Build and Release ghost-visor
+
+on:
+  push:
+    tags:
+      - 'ghost-*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to create or update (e.g. ghost-20261222.0-1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Ensure tag is stamped
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag "$TAG"
+          fi
+          echo "Building version: $(git describe --always --tags --exclude 'release-*-staging' --abbrev=12 --dirty)"
+
+      - name: Install build dependencies and Bazelisk
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends build-essential bzip2 clang curl git python3 pkg-config
+          sudo curl -fsSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /usr/local/bin/bazel
+          sudo chmod 0755 /usr/local/bin/bazel
+          USE_BAZEL_VERSION="$(cat images/default/bazelversion)"
+          echo "USE_BAZEL_VERSION=$USE_BAZEL_VERSION" >> "$GITHUB_ENV"
+          bazel --version
+
+      - name: Run targeted unit tests
+        run: |
+          bazel test --local_ram_resources=HOST_RAM*.85 --test_output=errors \
+            //pkg/sentry/time/... \
+            //vdso/...
+
+      - name: Build release tarball
+        run: |
+          bazel build -c opt --local_ram_resources=HOST_RAM*.85 //debian:gvisor-release-tar-bz2
+          mkdir -p dist
+          cp bazel-bin/debian/gvisor.tar.bz2 dist/gvisor-x86_64.tar.bz2
+          (cd dist && sha256sum gvisor-x86_64.tar.bz2 > gvisor-x86_64.tar.bz2.sha256)
+          cat dist/gvisor-x86_64.tar.bz2.sha256
+
+      - name: Verify tarball layout and runsc version
+        run: |
+          tar -tjf dist/gvisor-x86_64.tar.bz2 | sort | tee dist/contents.txt
+          grep -qx 'runsc' dist/contents.txt
+          grep -qx 'gvisor-bin/gvisor_sentry' dist/contents.txt
+          grep -qx 'gvisor-bin/runsc-netgofer' dist/contents.txt
+          mkdir -p /tmp/verify-runsc
+          tar -xjf dist/gvisor-x86_64.tar.bz2 -C /tmp/verify-runsc
+          /tmp/verify-runsc/runsc --version
+          rm -rf /tmp/verify-runsc dist/contents.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/gvisor-x86_64.tar.bz2 dist/gvisor-x86_64.tar.bz2.sha256 --clobber
+          else
+            gh release create "$TAG" dist/gvisor-x86_64.tar.bz2 dist/gvisor-x86_64.tar.bz2.sha256 \
+              --title "$TAG" \
+              --notes "Custom gVisor build for ghost-run (base release-20261222.0): fix s2idle CLOCK_MONOTONIC freeze, chmod 0644 do temp files, skip chownStdios on regular files."
+          fi
