@@ -92,8 +92,8 @@ jobs:
           mkdir -p /tmp/verify-runsc
           tar -xjf dist/gvisor-x86_64.tar.bz2 -C /tmp/verify-runsc
           /tmp/verify-runsc/runsc --version
-          /tmp/verify-runsc/runsc --help 2>&1 | grep -q 'uname-release'
-          /tmp/verify-runsc/runsc --help 2>&1 | grep -q 'uname-version'
+          /tmp/verify-runsc/runsc flags 2>&1 | grep -q 'uname-release'
+          /tmp/verify-runsc/runsc flags 2>&1 | grep -q 'uname-version'
           rm -rf /tmp/verify-runsc dist/contents.txt
 
       - name: Publish GitHub Release
