@@ -1,0 +1,57 @@
+load("//runsc:sidecar.bzl", "freestanding_sidecar")
+load("//tools:defs.bzl", "go_binary", "go_test")
+
+package(
+    default_applicable_licenses = ["//:license"],
+    licenses = ["notice"],
+)
+
+exports_files(
+    ["prewarmer.c"],
+    visibility = ["//:__pkg__"],
+)
+
+# Tell build_cleaner not to create an unnecessary cc_library for prewarmer.c.
+filegroup(
+    name = "ignore_srcs",
+    srcs = ["prewarmer.c"],
+    tags = ["ignore_srcs"],
+)
+
+# gvisor-sentry-prewarmer must remain a statically-linked, freestanding (no libc),
+# single-threaded C binary that fits in a single 4KiB page.
+# Do NOT rewrite it in Go; it must be single-threaded.
+# Read its comments as to why.
+freestanding_sidecar(
+    name = "prewarmer_binary",
+    src = "prewarmer.c",
+    out = "gvisor-sentry-prewarmer",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "prewarmer_single_page_test",
+    size = "small",
+    srcs = ["prewarmer_single_page_test.go"],
+    data = [":prewarmer_binary"],
+    deps = ["//pkg/test/testutil"],
+)
+
+go_binary(
+    name = "fdtable_expander",
+    srcs = ["fdtable_expander.go"],
+    pure = True,
+    deps = ["@org_golang_x_sys//unix:go_default_library"],
+)
+
+go_test(
+    name = "prewarmer_speedup_test",
+    size = "small",
+    srcs = ["prewarmer_speedup_test.go"],
+    data = [
+        ":fdtable_expander",
+        ":prewarmer_binary",
+        "//:release",
+    ],
+    deps = ["//pkg/test/testutil"],
+)

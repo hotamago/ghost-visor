@@ -1,0 +1,341 @@
+"""Go rules."""
+
+load("@bazel_gazelle//:def.bzl", _gazelle = "gazelle")
+load("@bazel_lib//lib:run_binary.bzl", _run_binary = "run_binary")
+load("@io_bazel_rules_go//go:def.bzl", "GoArchive", "GoInfo", "GoLibrary", _go_binary = "go_binary", _go_context = "go_context", _go_cross_binary = "go_cross_binary", _go_library = "go_library", _go_path = "go_path", _go_reset_target = "go_reset_target", _go_rule = "go_rule", _go_test = "go_test")
+load("@io_bazel_rules_go//proto:def.bzl", _go_grpc_library = "go_grpc_library", _go_proto_library = "go_proto_library")
+load("@with_cfg.bzl//:with_cfg.bzl", "with_cfg")
+load("//tools/bazeldefs:defs.bzl", "MUSL_PLATFORM_BY_ARCH", "select_arch", "select_system")
+
+gazelle = _gazelle
+
+go_reset_target = _go_reset_target
+go_cov = native.genrule
+go_export = _run_binary
+cov_available = True
+
+def _go_source_export_config(_settings, _attr):
+    return {"//tools:export_go_sources": True}
+
+def _go_path_impl(ctx):
+    return ctx.super()
+
+go_path = rule(
+    parent = _go_path,
+    implementation = _go_path_impl,
+    cfg = transition(
+        implementation = _go_source_export_config,
+        inputs = [],
+        outputs = ["//tools:export_go_sources"],
+    ),
+)
+
+def _go_proto_or_grpc_library(go_library_func, name, **kwargs):
+    if "importpath" in kwargs:
+        # If importpath is explicit, pass straight through.
+        go_library_func(name = name, **kwargs)
+        return
+    deps = []
+    com_google_protobuf = "@com_google_protobuf//"
+    org_golang_google_protobuf = "@org_golang_google_protobuf//"
+    for d in (kwargs.pop("deps", []) or []):
+        # Special cases: these protos have their Go definitions in a different
+        # repository.
+        if d == com_google_protobuf + ":timestamp_proto":
+            deps.append(org_golang_google_protobuf + "types/known/timestamppb")
+            continue
+        if d == com_google_protobuf + ":any_proto":
+            deps.append(org_golang_google_protobuf + "types/known/anypb")
+            continue
+
+        if "//" in d:
+            repo, path = d.split("//", 1)
+            deps.append(repo + "//" + path.replace("_proto", "_go_proto"))
+        else:
+            deps.append(d.replace("_proto", "_go_proto"))
+    go_library_func(
+        name = name + "_go_proto",
+        importpath = "gvisor.dev/gvisor/" + native.package_name() + "/" + name + "_go_proto",
+        proto = ":" + name + "_proto",
+        deps = deps,
+        **kwargs,
+    )
+
+def go_proto_library(name, **kwargs):
+    _go_proto_or_grpc_library(_go_proto_library, name, **kwargs)
+
+def go_grpc_and_proto_libraries(name, **kwargs):
+    _go_proto_or_grpc_library(_go_grpc_library, name, **kwargs)
+
+_static_go_test = with_cfg(_go_test).set(
+    "platforms",
+    select({arch: [platform] for arch, platform in MUSL_PLATFORM_BY_ARCH.items()}),
+).build()[0]
+
+def go_binary(name, static = False, pure = None, x_defs = None, static_gomaxprocs = 0, **kwargs):
+    """Build a go binary.
+
+    Args:
+        name: name of the target.
+        static: build a static binary.
+        pure: disable cgo if True, require cgo if False, or use the default.
+        x_defs: additional definitions.
+        static_gomaxprocs: if not zero, the binary starts with this GOMAXPROCS,
+            unless the GOMAXPROCS environment variable is set. The Go runtime
+            skips looking up the cgroup CPU limit either way.
+        **kwargs: rest of the arguments are passed to _go_binary.
+    """
+    if static_gomaxprocs < 0:
+        fail("%s: static_gomaxprocs must not be negative" % name)
+    if static_gomaxprocs:
+        # `//tools:go_static_gomaxprocs.patch` adds this variable to the Go
+        # runtime.
+        x_defs = (x_defs or {}) | {"runtime.staticGOMAXPROCS": str(static_gomaxprocs)}
+    if "noasan" in kwargs:
+        # no-op option, will need to do transitions when sanitizer configs are defined.
+        kwargs.pop("noasan")
+
+    if static:
+        kwargs["static"] = "on"
+    if pure != None:
+        kwargs["pure"] = "on" if pure else "off"
+    gc_goopts = select({
+        "//conditions:default": kwargs.pop("gc_goopts", []),
+        "//tools:debug": kwargs.pop("gc_goopts", []) + ["-N", "-l"],
+    })
+    base_gotags = kwargs.pop("gotags", [])
+    kwargs["gotags"] = select({
+        "//tools:debug": base_gotags + ["debug"],
+        "//conditions:default": base_gotags,
+    }) + select({
+        "//tools:lockdep": ["lockdep"],
+        "//conditions:default": [],
+    })
+    if static and pure != True:
+        binary = name + "_musl_binary"
+        target_tags = kwargs.pop("tags", [])
+        target_visibility = kwargs.pop("visibility", None)
+        _go_binary(
+            name = binary,
+            x_defs = x_defs,
+            gc_goopts = gc_goopts,
+            # Wildcard builds must enter through the musl transition.
+            tags = target_tags + ["manual"],
+            visibility = ["//visibility:private"],
+            **kwargs,
+        )
+        _go_cross_binary(
+            name = name,
+            target = ":" + binary,
+            # The GNU sysroot supplies shared libc only.
+            platform = select(MUSL_PLATFORM_BY_ARCH),
+            tags = target_tags,
+            testonly = kwargs.get("testonly"),
+            visibility = target_visibility,
+        )
+    else:
+        _go_binary(
+            name = name,
+            x_defs = x_defs,
+            gc_goopts = gc_goopts,
+            **kwargs,
+        )
+
+def go_importpath(target):
+    """Returns the importpath for the target."""
+    return target[GoLibrary].importpath
+
+def go_source_files(target):
+    """Returns the canonical source membership, including source-only embeds."""
+    return target[GoInfo].srcs
+
+def go_has_source(target):
+    """Returns whether the target exposes its canonical Go source view."""
+    return GoInfo in target
+
+def _go_library_srcs_impl(ctx):
+    by_name = {}
+    ambiguous = {}
+    for f in go_source_files(ctx.attr.library):
+        if f.basename in by_name and by_name[f.basename] != f:
+            ambiguous[f.basename] = True
+        by_name[f.basename] = f
+    files = []
+    for name in ctx.attr.srcs:
+        if name not in by_name:
+            fail("%s has no source file %s" % (ctx.attr.library.label, name))
+        if name in ambiguous:
+            fail("%s has multiple source files named %s" % (ctx.attr.library.label, name))
+        files.append(by_name[name])
+    return [DefaultInfo(files = depset(files))]
+
+go_library_srcs = rule(
+    implementation = _go_library_srcs_impl,
+    doc = "Gives the source files of a Go library that have the names in `srcs`, in the same order.",
+    attrs = {
+        "library": attr.label(mandatory = True, providers = [GoInfo], doc = "The Go library."),
+        "srcs": attr.string_list(mandatory = True, doc = "The file names of the source files."),
+    },
+)
+
+def go_binary_archive(target):
+    """Returns compiled Go archive metadata for a binary target."""
+    return target[GoArchive].data
+
+def go_binary_nogo_dep(name, noasan = False):  # buildifier: disable=unused-variable
+    """Returns the target that nogo should analyze for the given go_binary.
+
+    Args:
+        name: the go_binary rule name.
+        noasan: whether the binary disables sanitizers. Unused here; the bazel
+            go_binary rule is always analyzable directly.
+
+    Returns:
+        A label relative to the current package.
+    """
+    return ":" + name
+
+def go_library(name, bazel_cgo = False, bazel_cdeps = [], bazel_clinkopts = [], bazel_copts = [], **kwargs):
+    """Wrapper for `go_library` rule.
+
+    Args:
+        name: name of the target.
+        bazel_cgo: if True, build with cgo.
+        bazel_cdeps: cgo deps to pass to `go_library`.
+        bazel_clinkopts: cgo linkopts to pass to `go_library`.
+        bazel_copts: cgo opts to pass to `go_library`.
+        **kwargs: rest of the arguments are passed to `go_library`.
+    """
+    importpath = "gvisor.dev/gvisor/" + native.package_name()
+
+    # Gazelle writes importpath explicitly; it must match the package.
+    if kwargs.pop("importpath", importpath) != importpath:
+        fail("%s: importpath must be %s" % (name, importpath))
+    _go_library(
+        name = name,
+        cgo = bazel_cgo,
+        cdeps = bazel_cdeps,
+        copts = bazel_copts,
+        clinkopts = bazel_clinkopts,
+        importpath = importpath,
+        **kwargs,
+    )
+
+def go_test(name, static = False, pure = False, library = None, **kwargs):
+    """Build a go test.
+
+    Args:
+        name: name of the output binary.
+        static: build a static binary.
+        pure: should it be built without cgo.
+        library: the library to embed.
+        **kwargs: rest of the arguments to pass to _go_test.
+    """
+    if pure:
+        kwargs["pure"] = "on"
+    if static:
+        kwargs["static"] = "on"
+    if library:
+        kwargs["embed"] = [library]
+    base_gotags = kwargs.pop("gotags", [])
+    kwargs["gotags"] = select({
+        "//tools:debug": base_gotags + ["debug"],
+        "//conditions:default": base_gotags,
+    }) + select({
+        "//tools:lockdep": ["lockdep"],
+        "//conditions:default": [],
+    })
+    test_rule = _static_go_test if static and not pure else _go_test
+    test_rule(
+        name = name,
+        **kwargs,
+    )
+
+def go_rule(rule, implementation, **kwargs):
+    """Wraps a rule definition with Go attributes.
+
+    Args:
+      rule: rule or aspect function.
+      implementation: implementation function.
+      **kwargs: other arguments to pass to rule.
+
+    Returns:
+        The result of invoking the rule.
+    """
+    kwargs.setdefault("attrs", dict()).update({
+        "_go_context_data": attr.label(default = "@io_bazel_rules_go//:go_context_data"),
+        "_stdlib": attr.label(default = "@io_bazel_rules_go//:stdlib"),
+    })
+    if rule == aspect:
+        # Nogo analyzes Go sources without invoking the C/C++ toolchain.
+        kwargs.setdefault("toolchains", []).append("@io_bazel_rules_go//go:toolchain")
+        return aspect(implementation, **kwargs)
+    return _go_rule(implementation, **kwargs)
+
+def go_embed_libraries(target):
+    if hasattr(target.attr, "embed"):
+        return target.attr.embed
+    return []
+
+def go_context(ctx, goos = None, goarch = None, attr = None):
+    """Extracts a standard Go context struct.
+
+    Args:
+      ctx: the starlark context (required).
+      goos: the GOOS value.
+      goarch: the GOARCH value.
+      attr: the analyzed rule's attributes for aspect callers.
+
+    Returns:
+      A context Go struct with pointers to Go toolchain components.
+    """
+
+    # We don't change anything for the standard library analysis. All Go files
+    # are available in all instances. Note that this includes the standard
+    # library sources, which are analyzed by nogo.
+    go_ctx = _go_context(ctx, attr = attr, maybe_needs_cc_toolchain = False)
+
+    nogo_args = []
+    if go_ctx.mode.race:
+        nogo_args = nogo_args + ["-race"]
+    if go_ctx.mode.msan:
+        nogo_args = nogo_args + ["-msan"]
+
+    stdlib_mods = [f for f in go_ctx.sdk.srcs.to_list() if f.path.endswith("/src/go.mod")]
+    if len(stdlib_mods) != 1:
+        fail("expect exactly one stdlib src/go.mod in %s, found %s" % (go_ctx.sdk.srcs, stdlib_mods))
+    stdlib_mod = stdlib_mods[0]
+
+    return struct(
+        env = dict(go_ctx.env, CGO_ENABLED = "0"),
+        go = go_ctx.sdk.go,
+        goarch = goarch or go_ctx.sdk.goarch,
+        goos = goos or go_ctx.sdk.goos,
+        gotags = go_ctx.mode.tags,
+        lang_version = "go" + go_ctx.sdk.version,  # go_ctx.sdk.version excludes the go prefix.
+        nogo_args = nogo_args,
+        # Go builds tools such as objdump on demand, including assembly sources
+        # that need the SDK's pkg/include headers.
+        runfiles = depset(
+            [go_ctx.sdk.go],
+            transitive = [go_ctx.sdk.srcs, go_ctx.sdk.headers, go_ctx.sdk.tools, go_ctx.stdlib.libs],
+        ),
+        stdlib_srcs = go_ctx.sdk.srcs,
+        stdlib_mod = stdlib_mod,
+    )
+
+def select_goarch():
+    return select_arch(amd64 = "amd64", arm64 = "arm64")
+
+def select_goos():
+    return select_system(
+        linux = "linux",
+        darwin = "darwin",
+    )
+
+# Defined by rules_go.
+gotsan_values = None
+gotsan_flag_values = {"@io_bazel_rules_go//go/config:race": "true"}
+
+def nogo_extra_proto_deps(target):  # buildifier: disable=unused-variable
+    return []

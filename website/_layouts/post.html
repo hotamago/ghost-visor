@@ -1,0 +1,13 @@
+---
+layout: blog
+---
+
+<div class="blog-meta">
+  {% include byline.html authors=page.authors date=page.date %}
+</div>
+<div class="blog-content">
+  {{ content }}
+</div>
+{% if content contains 'class="diagram"' %}
+<script src="/assets/js/diagrams.js" defer></script>
+{% endif %}
