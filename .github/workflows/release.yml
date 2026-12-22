@@ -14,10 +14,19 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ghost-visor-release-${{ inputs.release_tag || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   build-release:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      ANDROID_HOME: ""
+      ANDROID_SDK_ROOT: ""
+      ANDROID_NDK_HOME: ""
+      ANDROID_NDK_ROOT: ""
     steps:
       - name: Free disk space
         run: |
