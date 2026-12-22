@@ -17,6 +17,7 @@ package gvisorbinaries
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -147,7 +148,15 @@ func loadRuntimeNamesFromEnv() {
 }
 
 func loadRuntimeNamesFile(path string) error {
-	fi, err := os.Lstat(path)
+	// Check the opened file rather than the path, so that the file cannot be
+	// swapped between the checks and the read. O_NONBLOCK keeps a FIFO from
+	// blocking the open.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil {
 		return err
 	}
@@ -165,7 +174,7 @@ func loadRuntimeNamesFile(path string) error {
 	if st.Uid != 0 && st.Uid != euid {
 		return fmt.Errorf("file owned by uid %d, want 0 or %d", st.Uid, euid)
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}
