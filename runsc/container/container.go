@@ -47,6 +47,7 @@ import (
 	"gvisor.dev/gvisor/runsc/config"
 	"gvisor.dev/gvisor/runsc/console"
 	"gvisor.dev/gvisor/runsc/donation"
+	"gvisor.dev/gvisor/runsc/gvisorbinaries"
 	"gvisor.dev/gvisor/runsc/hostsettings"
 	"gvisor.dev/gvisor/runsc/profile"
 	"gvisor.dev/gvisor/runsc/sandbox"
@@ -1849,7 +1850,7 @@ func goferEnv(conf *config.Config, environ []string, gomaxprocs int) []string {
 	// Put containermaxprocs=0,updatemaxprocs=0 last so inherited GODEBUG
 	// cannot re-enable Go's cgroup CPU reader/poller inside the chroot.
 	godebug += "containermaxprocs=0,updatemaxprocs=0"
-	return append(env, godebug, "GOMAXPROCS="+strconv.Itoa(gomaxprocs))
+	return gvisorbinaries.WithRuntimeNamesEnv(append(env, godebug, "GOMAXPROCS="+strconv.Itoa(gomaxprocs)))
 }
 
 // createGoferProcess returns an IO file list and a mounts file on success.
@@ -1956,7 +1957,7 @@ func (c *Container) createGoferProcess(conf *config.Config, specFile *os.File, m
 
 	// Set Args[0] to make easier to spot the gofer process. Otherwise it's
 	// shown as `exe`.
-	cmd.Args[0] = "runsc-gofer"
+	cmd.Args[0] = gvisorbinaries.GoferArgv0()
 
 	// Transfer FDs that need to be present before the "gofer" command.
 	// Start at 3 because 0, 1, and 2 are taken by stdin/out/err.

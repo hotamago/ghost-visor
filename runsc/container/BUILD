@@ -37,6 +37,7 @@ go_library(
         "//runsc/config",
         "//runsc/console",
         "//runsc/donation",
+        "//runsc/gvisorbinaries",
         "//runsc/hostsettings",
         "//runsc/profile",
         "//runsc/sandbox",

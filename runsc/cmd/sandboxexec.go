@@ -31,6 +31,7 @@ import (
 	"gvisor.dev/gvisor/runsc/config"
 	"gvisor.dev/gvisor/runsc/container"
 	"gvisor.dev/gvisor/runsc/flag"
+	"gvisor.dev/gvisor/runsc/gvisorbinaries"
 	"gvisor.dev/gvisor/runsc/specutils"
 	sandboxexecpb "gvisor.dev/gvisor/sandboxexec/proto/sandbox_options_go_proto"
 )
@@ -110,14 +111,14 @@ func (c *SandboxExec) Execute(_ context.Context, f *flag.FlagSet, args ...any) s
 	}
 
 	// Construct Spec
-	cid := fmt.Sprintf("runsc-%06d", rand.Int31n(1000000))
+	cid := fmt.Sprintf(gvisorbinaries.CIDFormat(), rand.Int31n(1000000))
 	spec, err := createSpec(&opts, f.Args(), conf)
 	if err != nil {
 		return util.Errorf("creating spec: %v", err)
 	}
 
 	// Start Container
-	tmpDir, err := os.MkdirTemp("", "runsc-sandboxexec")
+	tmpDir, err := os.MkdirTemp("", gvisorbinaries.DoPrefix()+"-sandboxexec")
 	if err != nil {
 		return util.Errorf("creating tmp dir: %v", err)
 	}

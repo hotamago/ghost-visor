@@ -40,12 +40,25 @@ const (
 	// bump's blast radius; a later change can make it the default.
 	rdmaRelease = "5.15.0-gvisor"
 
-	// LinuxVersion is the version info advertised by gVisor.
-	LinuxVersion = "#1 SMP Sun Jan 10 15:06:54 PST 2016"
+	// defaultVersion is the default version info advertised by gVisor.
+	defaultVersion = "#1 SMP Sun Jan 10 15:06:54 PST 2016"
+
+	// maxUTSFieldLen matches linux.UTSLen (64 bytes, leaving room for NUL).
+	maxUTSFieldLen = 64
 )
 
-// release is the advertised release; see UseRDMARelease.
+// LinuxVersion is the version info advertised by gVisor.
+var LinuxVersion = defaultVersion
+
+// release is the advertised release; see UseRDMARelease and SetLinuxRelease.
 var release = defaultRelease
+
+func truncateUTS(s string) string {
+	if len(s) > maxUTSFieldLen {
+		return s[:maxUTSFieldLen]
+	}
+	return s
+}
 
 // LinuxRelease returns the Linux release version number advertised by gVisor.
 func LinuxRelease() string {
@@ -56,4 +69,22 @@ func LinuxRelease() string {
 // be called during early boot.
 func UseRDMARelease() {
 	release = rdmaRelease
+}
+
+// SetLinuxRelease overrides the advertised Linux release (uname -r,
+// /proc/sys/kernel/osrelease, /proc/version). Must only be called during early boot.
+func SetLinuxRelease(r string) {
+	if r == "" {
+		return
+	}
+	release = truncateUTS(r)
+}
+
+// SetLinuxVersion overrides the advertised Linux version (uname -v,
+// /proc/sys/kernel/version, /proc/version). Must only be called during early boot.
+func SetLinuxVersion(v string) {
+	if v == "" {
+		return
+	}
+	LinuxVersion = truncateUTS(v)
 }

@@ -1491,3 +1491,32 @@ func TestIsFlagExplicitlySet(t *testing.T) {
 		})
 	}
 }
+
+func TestUnameFlagsValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		wantErr bool
+	}{
+		{name: "empty", args: nil, wantErr: false},
+		{name: "valid", args: []string{"--uname-release=6.8.0-45-generic", "--uname-version=#45-Ubuntu SMP"}, wantErr: false},
+		{name: "max_64", args: []string{"--uname-release=" + strings.Repeat("x", 64)}, wantErr: false},
+		{name: "release_too_long", args: []string{"--uname-release=" + strings.Repeat("x", 65)}, wantErr: true},
+		{name: "version_too_long", args: []string{"--uname-version=" + strings.Repeat("v", 65)}, wantErr: true},
+		{name: "release_newline", args: []string{"--uname-release=6.8\n0"}, wantErr: true},
+		{name: "version_cr", args: []string{"--uname-version=#1\rSMP"}, wantErr: true},
+		{name: "release_nul", args: []string{"--uname-release=6.8\x00"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+			RegisterFlags(flagSet)
+			if err := flagSet.Parse(tc.args); err != nil {
+				t.Fatalf("flagSet.Parse(%v): %v", tc.args, err)
+			}
+			_, err := NewFromFlags(flagSet)
+			if (err != nil) != tc.wantErr {
+				t.Errorf("NewFromFlags(%v) err = %v, wantErr = %v", tc.args, err, tc.wantErr)
+			}
+		})
+	}
+}

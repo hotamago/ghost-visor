@@ -701,6 +701,12 @@ func New(args Args) (*Loader, error) {
 		version.UseRDMARelease()
 		args.StartupTimer.Reached("RDMA proxy initialized")
 	}
+	if args.Conf.UnameRelease != "" {
+		version.SetLinuxRelease(args.Conf.UnameRelease)
+	}
+	if args.Conf.UnameVersion != "" {
+		version.SetLinuxVersion(args.Conf.UnameVersion)
+	}
 
 	// Publish the RDMA sysfs snapshot to the NETLINK_RDMA nldev shim before
 	// any application socket can exist. rdma-core discovers devices and binds

@@ -1,4 +1,4 @@
-load("//tools:defs.bzl", "go_library")
+load("//tools:defs.bzl", "go_library", "go_test")
 
 package(
     default_applicable_licenses = ["//:license"],
@@ -11,4 +11,11 @@ go_library(
         "version.go",
     ],
     visibility = ["//pkg/sentry:internal"],
+)
+
+go_test(
+    name = "version_test",
+    size = "small",
+    srcs = ["version_test.go"],
+    embed = [":version"],
 )

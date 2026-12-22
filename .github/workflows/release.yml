@@ -68,7 +68,12 @@ jobs:
         run: |
           bazel test --jobs=auto --test_output=errors \
             //pkg/sentry/time/... \
-            //vdso/...
+            //vdso/... \
+            //pkg/sentry/socket/unix/transport/... \
+            //pkg/sentry/kernel/version/... \
+            //runsc/config/... \
+            //runsc/gvisorbinaries/... \
+            //runsc/fdparking/...
 
       - name: Build release tarball
         run: |
@@ -87,6 +92,8 @@ jobs:
           mkdir -p /tmp/verify-runsc
           tar -xjf dist/gvisor-x86_64.tar.bz2 -C /tmp/verify-runsc
           /tmp/verify-runsc/runsc --version
+          /tmp/verify-runsc/runsc --help 2>&1 | grep -q 'uname-release'
+          /tmp/verify-runsc/runsc --help 2>&1 | grep -q 'uname-version'
           rm -rf /tmp/verify-runsc dist/contents.txt
 
       - name: Publish GitHub Release

@@ -41,6 +41,7 @@ import (
 	"gvisor.dev/gvisor/runsc/container"
 	"gvisor.dev/gvisor/runsc/flag"
 	"gvisor.dev/gvisor/runsc/gofer/net/egressfilter"
+	"gvisor.dev/gvisor/runsc/gvisorbinaries"
 	"gvisor.dev/gvisor/runsc/sandbox"
 	"gvisor.dev/gvisor/runsc/specutils"
 )
@@ -191,7 +192,7 @@ func (c *Do) FetchSpec(conf *config.Config, f *flag.FlagSet) (string, *specs.Spe
 		return "", nil, fmt.Errorf("error resolving current directory: %v", err)
 	}
 
-	c.cid = fmt.Sprintf("runsc-%06d", rand.Int31n(1000000))
+	c.cid = fmt.Sprintf(gvisorbinaries.CIDFormat(), rand.Int31n(1000000))
 	c.spec = &specs.Spec{
 		Root: &specs.Root{
 			Path: absRoot,
@@ -509,7 +510,7 @@ func mountPasstResolvConf(spec *specs.Spec, root string) (func(), error) {
 
 	// Keep the copy in a private directory, so that other host users cannot
 	// read it.
-	dir, err := os.MkdirTemp("", "runsc-do-resolv-")
+	dir, err := os.MkdirTemp("", gvisorbinaries.DoPrefix()+"-resolv-")
 	if err != nil {
 		return nil, err
 	}
@@ -689,7 +690,7 @@ func (c *Do) setupNet(cid string, spec *specs.Spec) (func(), error) {
 
 		// Enable network access.
 		"sysctl -w net.ipv4.ip_forward=1",
-		fmt.Sprintf("iptables -t nat -A POSTROUTING -s %s -o %s -m comment --comment runsc-%s -j MASQUERADE", c.ip, dev, peer),
+		fmt.Sprintf("iptables -t nat -A POSTROUTING -s %s -o %s -m comment --comment "+gvisorbinaries.SockFormat()+" -j MASQUERADE", c.ip, dev, peer),
 		fmt.Sprintf("iptables -A FORWARD -i %s -o %s -j ACCEPT", dev, peer),
 		fmt.Sprintf("iptables -A FORWARD -o %s -i %s -j ACCEPT", dev, peer),
 	}
@@ -743,7 +744,7 @@ func (c *Do) cleanupNet(cid, dev, resolvPath, hostnamePath, hostsPath string) {
 	cmds := []string{
 		fmt.Sprintf("ip link delete %s", peer),
 		fmt.Sprintf("ip netns delete %s", cid),
-		fmt.Sprintf("iptables -t nat -D POSTROUTING -s %s -o %s -m comment --comment runsc-%s -j MASQUERADE", c.ip, dev, peer),
+		fmt.Sprintf("iptables -t nat -D POSTROUTING -s %s -o %s -m comment --comment "+gvisorbinaries.SockFormat()+" -j MASQUERADE", c.ip, dev, peer),
 		fmt.Sprintf("iptables -D FORWARD -i %s -o %s -j ACCEPT", dev, peer),
 		fmt.Sprintf("iptables -D FORWARD -o %s -i %s -j ACCEPT", dev, peer),
 	}
@@ -855,7 +856,7 @@ func startContainerAndWait(spec *specs.Spec, conf *config.Config, cid string, ch
 	if err != nil {
 		return util.Errorf("Error to marshal spec: %v", err)
 	}
-	tmpDir, err := os.MkdirTemp("", "runsc-do")
+	tmpDir, err := os.MkdirTemp("", gvisorbinaries.DoPrefix())
 	if err != nil {
 		return util.Errorf("Error to create tmp dir: %v", err)
 	}

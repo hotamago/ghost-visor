@@ -538,6 +538,14 @@ type Config struct {
 	// should be allowed.
 	AllowRootfsTarAnnotation bool `flag:"allow-rootfs-tar-annotation"`
 
+	// UnameRelease overrides the Linux release string reported by uname(2),
+	// /proc/sys/kernel/osrelease, and /proc/version (max 64 bytes).
+	UnameRelease string `flag:"uname-release"`
+
+	// UnameVersion overrides the Linux version string reported by uname(2),
+	// /proc/sys/kernel/version, and /proc/version (max 64 bytes).
+	UnameVersion string `flag:"uname-version"`
+
 	// UTSNamespacePolicy controls how non-empty UTS namespace paths in root
 	// container specs are handled.
 	UTSNamespacePolicy UTSNamespacePolicy `flag:"uts-namespace-policy"`
@@ -725,6 +733,22 @@ func (c *Config) Validate() error {
 	}
 	if unsupported := allowedCaps & ^nvconf.SupportedDriverCaps; unsupported != 0 {
 		return fmt.Errorf("--nvproxy-allowed-driver-capabilities=%q: unsupported capabilities: %v", c.NVProxyAllowedDriverCapabilities, unsupported)
+	}
+	if err := validateUTSField("uname-release", c.UnameRelease); err != nil {
+		return err
+	}
+	if err := validateUTSField("uname-version", c.UnameVersion); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateUTSField(flagName, val string) error {
+	if len(val) > 64 {
+		return fmt.Errorf("--%s must be at most 64 bytes, got %d", flagName, len(val))
+	}
+	if strings.ContainsAny(val, "\x00\r\n") {
+		return fmt.Errorf("--%s must not contain NUL or newline characters", flagName)
 	}
 	return nil
 }

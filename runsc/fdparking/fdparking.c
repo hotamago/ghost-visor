@@ -180,15 +180,32 @@ static __attribute__((noreturn)) void sys_exit(long code) {
 // having an empty `/proc/<pid>/cmdline`, not great. This fixes that.
 //
 // Requires CAP_SYS_RESOURCE, otherwise falls back to not having a cmdline.
-static void set_cmdline(void) {
+static void set_cmdline(const char* argv0) {
   // Write byte-by-byte through a volatile pointer as we have no memcpy.
-  volatile char* name = park_stack;
-  for (unsigned long i = 0; i < sizeof(PARKING_NAME); i++) {
-    name[i] = parking_name[i];
+  // Use argv[0] basename when provided so renamed sidecar binaries keep their
+  // configured name in /proc/<pid>/cmdline.
+  const char* src = parking_name;
+  if (argv0 != 0 && argv0[0] != '\0') {
+    const char* base = argv0;
+    for (const char* p = argv0; *p != '\0'; p++) {
+      if (*p == '/') {
+        base = p + 1;
+      }
+    }
+    if (base[0] != '\0') {
+      src = base;
+    }
   }
+  volatile char* name = park_stack;
+  unsigned long i = 0;
+  while (i < 63 && src[i] != '\0') {
+    name[i] = src[i];
+    i++;
+  }
+  name[i] = '\0';
   sys5(__NR_prctl, PR_SET_MM, PR_SET_MM_ARG_START, (long)park_stack, 0, 0);
   sys5(__NR_prctl, PR_SET_MM, PR_SET_MM_ARG_END,
-       (long)(park_stack + sizeof(PARKING_NAME)), 0, 0);
+       (long)(park_stack + i + 1), 0, 0);
 }
 
 // slim unmaps everything the kernel set up for us that the rest of the process
@@ -392,6 +409,7 @@ static int receive_fds(struct predicate* predicates, int count, int* held) {
 __attribute__((noreturn, used)) void fdparking_main(long* sp) {
   long argc = sp[0];
   char** argv = (char**)(sp + 1);
+  const char* argv0 = argc > 0 ? argv[0] : 0;
 
   // `argv[1]` is the number of inherited FDs to hold, in decimal.
   int held = 0;
@@ -438,7 +456,7 @@ __attribute__((noreturn, used)) void fdparking_main(long* sp) {
     }
     if (n == 0) {
       // Grace period elapsed and sandbox still running. Do the deferred work.
-      set_cmdline();
+      set_cmdline(argv0);
       slim();
       timeout = 0;
       continue;

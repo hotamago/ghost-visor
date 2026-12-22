@@ -75,8 +75,8 @@ const (
 )
 
 // binDirName is the name of the directory holding sidecar binaries.
-// Lives next to the runsc binary.
-const binDirName = "gvisor-bin"
+// Lives next to the runsc binary. May be overridden via RUNTIME_NAMES_FILE.
+var binDirName = defaultBinDirName
 
 // sidecarBinariesDirEnv is an environment variable that, when set, overrides
 // the directory in which sidecar binaries are located.
@@ -138,7 +138,7 @@ func WithEnforceRelease(envv []string) []string {
 			out = append(out, kv)
 		}
 	}
-	return append(out, enforceReleaseEnv+"="+value)
+	return WithRuntimeNamesEnv(append(out, enforceReleaseEnv+"="+value))
 }
 
 // VerifyMatchingRelease panics if `GVISOR_ENFORCE_RELEASE` is set and doesn't

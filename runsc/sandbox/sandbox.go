@@ -97,7 +97,7 @@ const (
 )
 
 func controlSocketName(id string) string {
-	return fmt.Sprintf("runsc-%s.sock", id)
+	return fmt.Sprintf(gvisorbinaries.SockFormat()+".sock", id)
 }
 
 // createControlSocket finds a location and creates the socket used to
@@ -1366,7 +1366,7 @@ func (s *Sandbox) createSandboxProcess(conf *config.Config, args *Args) error {
 	}
 
 	// Set Args[0] to make easier to spot the sandbox process.
-	cmd.Args[0] = "runsc-sandbox"
+	cmd.Args[0] = gvisorbinaries.SandboxArgv0()
 
 	// Transfer FDs that need to be present before the "boot" command.
 	nextFD := donations.Transfer(cmd, sentryExeFD+1)
@@ -2104,7 +2104,7 @@ func isNetgoferProcess(pid int, sandboxID string) bool {
 		return false
 	}
 	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
-	if len(args) == 0 || args[0] != "runsc-netgofer" {
+	if len(args) == 0 || args[0] != gvisorbinaries.Netgofer.Name {
 		return false
 	}
 	// startProxy() always appends the sandbox ID as the final positional
@@ -2888,7 +2888,7 @@ func (s *Sandbox) maybeStartCheckpointGoferAndGetSocket(conf *config.Config, cg 
 	defer unix.Close(socketFDs[1])
 	clientSockFile := os.NewFile(uintptr(socketFDs[0]), "checkpointgofer-socket")
 	err = cgroup.RunInCgroup(cg, func(cloneIntoCgroupFD *os.File) error {
-		argv := append([]string{"runsc-checkpointgofer"}, conf.ToFlags()...)
+		argv := append([]string{gvisorbinaries.CheckpointGoferArgv0()}, conf.ToFlags()...)
 		extraFiles := []uintptr{devNullFile.Fd(), devNullFile.Fd(), devNullFile.Fd(), uintptr(socketFDs[1]), gcsOptsFile.Fd()}
 
 		// Add log file FDs.

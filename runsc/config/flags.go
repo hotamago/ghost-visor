@@ -163,6 +163,8 @@ func RegisterFlags(flagSet *flag.FlagSet) {
 	flagSet.Var(inodeNumbersPtr(InodeNumbersPassthrough), "inode-numbers", "controls inode numbers on gofer mounts: 'passthrough' reports host inode numbers; 'virtual' assigns sandbox-private sequential numbers, which costs memory per file seen and a stat(2) per getdents(2) entry. Values: passthrough|virtual, default: passthrough")
 	flagSet.Bool("gvisor-marker-file", false, "enable the presence of the /proc/gvisor/kernel_is_gvisor file that can be used by applications to detect that gVisor is in use")
 	flagSet.String("override-procs", "", "comma-separated list of proc files to override with stubs (e.g. kallsyms)")
+	flagSet.String("uname-release", "", "override the Linux kernel release string reported by uname(2) and /proc/sys/kernel/osrelease (max 64 bytes).")
+	flagSet.String("uname-version", "", "override the Linux kernel version string reported by uname(2) and /proc/sys/kernel/version (max 64 bytes).")
 
 	flagSet.Var(DeviceCgroupEnforce.Ptr(), "device-cgroup", "sandbox host device restrictions: enforce (default, abort if device cgroup setup fails), best-effort (warn if installation fails), or skip (omit device rules).")
 	flagSet.Bool("ignore-cgroups", false, "skip host cgroup setup for the sandbox and its containers, including device rules, regardless of --device-cgroup.")

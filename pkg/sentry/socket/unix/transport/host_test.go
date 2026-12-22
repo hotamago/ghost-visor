@@ -193,3 +193,44 @@ func TestFailedHostWaiterRegistration(t *testing.T) {
 	default:
 	}
 }
+
+func TestShouldRetryWithoutCreds(t *testing.T) {
+	if !shouldRetryWithoutCreds(unix.EPERM) {
+		t.Error("expected EPERM to trigger retry without SCM_CREDENTIALS")
+	}
+	if !shouldRetryWithoutCreds(unix.EINVAL) {
+		t.Error("expected EINVAL to trigger retry without SCM_CREDENTIALS")
+	}
+	for _, e := range []unix.Errno{0, unix.EAGAIN, unix.EPIPE, unix.EBADF} {
+		if shouldRetryWithoutCreds(e) {
+			t.Errorf("unexpected retry for errno %v", e)
+		}
+	}
+}
+
+func TestHostWriteVecCredsFallback(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatalf("Socketpair failed: %v", err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	payload := []byte("AUTH EXTERNAL\r\n")
+	n, total, err := fdWriteVec(fds[0], [][]byte{payload}, 4096, true, true)
+	if err != nil {
+		t.Fatalf("fdWriteVec with creds failed: %v", err)
+	}
+	if n != int64(len(payload)) || total != int64(len(payload)) {
+		t.Fatalf("fdWriteVec returned (%d, %d), want (%d, %d)", n, total, len(payload), len(payload))
+	}
+
+	got := make([]byte, len(payload))
+	readN, err := unix.Read(fds[1], got)
+	if err != nil {
+		t.Fatalf("Read failed: %v", err)
+	}
+	if string(got[:readN]) != string(payload) {
+		t.Fatalf("peer received %q, want %q", string(got[:readN]), string(payload))
+	}
+}
