@@ -57,13 +57,13 @@ jobs:
 
       - name: Run targeted unit tests
         run: |
-          bazel test --local_ram_resources=HOST_RAM*.85 --test_output=errors \
+          bazel test --jobs=auto --test_output=errors \
             //pkg/sentry/time/... \
             //vdso/...
 
       - name: Build release tarball
         run: |
-          bazel build -c opt --local_ram_resources=HOST_RAM*.85 //debian:gvisor-release-tar-bz2
+          bazel build -c opt --jobs=auto //debian:gvisor-release-tar-bz2
           mkdir -p dist
           cp bazel-bin/debian/gvisor.tar.bz2 dist/gvisor-x86_64.tar.bz2
           (cd dist && sha256sum gvisor-x86_64.tar.bz2 > gvisor-x86_64.tar.bz2.sha256)
