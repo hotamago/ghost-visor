@@ -683,3 +683,33 @@ func TestSetupRootlessNet(t *testing.T) {
 		}
 	})
 }
+
+func TestParseDefaultDevice(t *testing.T) {
+	for _, tc := range []struct {
+		routes string
+		want   string
+	}{
+		{"default via 192.168.1.1 dev wlp0s20f3 proto dhcp src 192.168.1.7 metric 600 \n", "wlp0s20f3"},
+		{"default dev wg0 scope link \n", "wg0"},
+		{"default via 10.0.0.1 dev eth0 metric 100 \ndefault via 10.1.0.1 dev wlan0 metric 600 \n", "eth0"},
+		{"", ""},
+		{"default via 10.0.0.1 dev", ""},
+	} {
+		got, err := parseDefaultDevice(tc.routes)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("parseDefaultDevice(%q) = %q, %v, want %q", tc.routes, got, err, tc.want)
+		}
+	}
+}
+
+// The host may change its default route while the sandbox runs.
+func TestNetRulesDoNotNameTheUplink(t *testing.T) {
+	for _, rule := range netRules("192.168.10.2", "vp-x") {
+		fields := strings.Fields(rule.spec)
+		for i, f := range fields {
+			if (f == "-i" || f == "-o") && fields[i+1] != "vp-x" {
+				t.Errorf("rule %q names interface %q", rule.spec, fields[i+1])
+			}
+		}
+	}
+}

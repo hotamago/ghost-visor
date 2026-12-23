@@ -48,6 +48,16 @@ import (
 
 var errNoDefaultInterface = errors.New("no default interface found")
 
+// keepEtcEnv makes the sandbox network use /etc/resolv.conf, /etc/hosts and
+// /etc/hostname of the root as they are. Without it, files that name 8.8.8.8
+// and the sandbox itself cover them. The caller must then see to it that the
+// sandbox can resolve names. It is not passed on to the sandbox.
+const keepEtcEnv = "RUNSC_DO_KEEP_ETC"
+
+// defaultMTU is the MTU of the sandbox interface when no default route tells
+// which interface the traffic will leave through.
+const defaultMTU = 1500
+
 // Do implements subcommands.Command for the "do" command. It sets up a simple
 // sandbox and executes the command inside it. See Usage() for more details.
 type Do struct {
@@ -198,9 +208,11 @@ func (c *Do) FetchSpec(conf *config.Config, f *flag.FlagSet) (string, *specs.Spe
 			Path: absRoot,
 		},
 		Process: &specs.Process{
-			Cwd:          absCwd,
-			Args:         f.Args(),
-			Env:          slices.DeleteFunc(os.Environ(), func(env string) bool { return strings.HasPrefix(env, "GOMAXPROCS=") }),
+			Cwd:  absCwd,
+			Args: f.Args(),
+			Env: slices.DeleteFunc(os.Environ(), func(env string) bool {
+				return strings.HasPrefix(env, "GOMAXPROCS=") || strings.HasPrefix(env, keepEtcEnv+"=")
+			}),
 			Capabilities: specutils.AllCapabilities(),
 			Terminal:     console.StdioIsPty(),
 		},
@@ -269,13 +281,13 @@ func (c *Do) Execute(_ context.Context, f *flag.FlagSet, args ...any) subcommand
 		}
 		defer clean()
 	} else {
-		switch clean, err := c.setupNet(cid, spec); err {
-		case errNoDefaultInterface:
-			log.Warningf("Network interface not found, using internal network")
+		switch clean, err := c.setupNet(cid, spec); {
+		case errors.Is(err, errNoDefaultInterface):
+			log.Warningf("Using internal network: %v", err)
 			addNamespace(spec, specs.LinuxNamespace{Type: specs.NetworkNamespace})
 			conf.Network = config.NetworkHost
 
-		case nil:
+		case err == nil:
 			// Setup successful.
 			defer clean()
 
@@ -656,16 +668,24 @@ func resolvePath(path string) (string, error) {
 
 // setupNet setups up the sandbox network, including the creation of a network
 // namespace, and iptable rules to redirect the traffic. Returns a cleanup
-// function to tear down the network. Returns errNoDefaultInterface when there
-// is no network interface available to setup the network.
+// function to tear down the network.
+//
+// Nothing here depends on the interface of the default route except the MTU:
+// the host may be offline now, and move to another network or a VPN while the
+// sandbox runs. Returns errNoDefaultInterface when the host is offline and the
+// setup fails.
 func (c *Do) setupNet(cid string, spec *specs.Spec) (func(), error) {
-	dev, err := defaultDevice()
-	if err != nil {
-		return nil, errNoDefaultInterface
-	}
-	mtu, err := deviceMTU(dev)
-	if err != nil {
-		return nil, err
+	mtu := defaultMTU
+	dev, offline := defaultDevice()
+	if offline == nil {
+		// The device can go away between the two steps.
+		if m, err := deviceMTU(dev); err == nil {
+			mtu = m
+		} else {
+			log.Warningf("Using MTU %d: %v", mtu, err)
+		}
+	} else {
+		log.Warningf("Using MTU %d: %v", mtu, offline)
 	}
 	peerIP, err := calculatePeerIP(c.ip)
 	if err != nil {
@@ -690,9 +710,9 @@ func (c *Do) setupNet(cid string, spec *specs.Spec) (func(), error) {
 
 		// Enable network access.
 		"sysctl -w net.ipv4.ip_forward=1",
-		fmt.Sprintf("iptables -t nat -A POSTROUTING -s %s -o %s -m comment --comment "+gvisorbinaries.SockFormat()+" -j MASQUERADE", c.ip, dev, peer),
-		fmt.Sprintf("iptables -A FORWARD -i %s -o %s -j ACCEPT", dev, peer),
-		fmt.Sprintf("iptables -A FORWARD -o %s -i %s -j ACCEPT", dev, peer),
+	}
+	for _, rule := range netRules(c.ip, peer) {
+		cmds = append(cmds, fmt.Sprintf("iptables -w 10 -t %s -A %s", rule.table, rule.spec))
 	}
 
 	for _, cmd := range cmds {
@@ -700,26 +720,29 @@ func (c *Do) setupNet(cid string, spec *specs.Spec) (func(), error) {
 		args := strings.Split(cmd, " ")
 		cmd := exec.Command(args[0], args[1:]...)
 		if err := cmd.Run(); err != nil {
-			c.cleanupNet(cid, dev, "", "", "")
-			return nil, fmt.Errorf("failed to run %q: %v", cmd, err)
+			c.cleanupNet(cid, nil)
+			err = fmt.Errorf("failed to run %q: %v", cmd, err)
+			if offline != nil {
+				err = fmt.Errorf("%w; %v", errNoDefaultInterface, err)
+			}
+			return nil, err
 		}
 	}
 
-	resolvPath, err := makeFile("/etc/resolv.conf", "nameserver 8.8.8.8\n", spec)
-	if err != nil {
-		c.cleanupNet(cid, dev, "", "", "")
-		return nil, err
-	}
-	hostnamePath, err := makeFile("/etc/hostname", cid+"\n", spec)
-	if err != nil {
-		c.cleanupNet(cid, dev, resolvPath, "", "")
-		return nil, err
-	}
-	hosts := fmt.Sprintf("127.0.0.1\tlocalhost\n%s\t%s\n", c.ip, cid)
-	hostsPath, err := makeFile("/etc/hosts", hosts, spec)
-	if err != nil {
-		c.cleanupNet(cid, dev, resolvPath, hostnamePath, "")
-		return nil, err
+	var files []string
+	if os.Getenv(keepEtcEnv) == "" {
+		for _, f := range []struct{ dest, content string }{
+			{"/etc/resolv.conf", "nameserver 8.8.8.8\n"},
+			{"/etc/hostname", cid + "\n"},
+			{"/etc/hosts", fmt.Sprintf("127.0.0.1\tlocalhost\n%s\t%s\n", c.ip, cid)},
+		} {
+			path, err := makeFile(f.dest, f.content, spec)
+			if err != nil {
+				c.cleanupNet(cid, files)
+				return nil, err
+			}
+			files = append(files, path)
+		}
 	}
 
 	netns := specs.LinuxNamespace{
@@ -728,7 +751,23 @@ func (c *Do) setupNet(cid string, spec *specs.Spec) (func(), error) {
 	}
 	addNamespace(spec, netns)
 
-	return func() { c.cleanupNet(cid, dev, resolvPath, hostnamePath, hostsPath) }, nil
+	return func() { c.cleanupNet(cid, files) }, nil
+}
+
+// netRule is an iptables rule without the command that adds or deletes it.
+type netRule struct {
+	table string
+	spec  string
+}
+
+// netRules returns the rules that let the sandbox at ip, behind peer, reach
+// whatever networks the host is connected to.
+func netRules(ip, peer string) []netRule {
+	return []netRule{
+		{"nat", fmt.Sprintf("POSTROUTING -s %s ! -o %s -m comment --comment "+gvisorbinaries.SockFormat()+" -j MASQUERADE", ip, peer, peer)},
+		{"filter", fmt.Sprintf("FORWARD -i %s ! -o %s -j ACCEPT", peer, peer)},
+		{"filter", fmt.Sprintf("FORWARD -o %s -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT", peer)},
+	}
 }
 
 // cleanupNet tries to cleanup the network setup in setupNet.
@@ -738,15 +777,15 @@ func (c *Do) setupNet(cid string, spec *specs.Spec) (func(), error) {
 //
 // Unfortunately none of this can be automatically cleaned up on process exit,
 // we must do so explicitly.
-func (c *Do) cleanupNet(cid, dev, resolvPath, hostnamePath, hostsPath string) {
+func (c *Do) cleanupNet(cid string, files []string) {
 	_, peer := deviceNames(cid)
 
 	cmds := []string{
 		fmt.Sprintf("ip link delete %s", peer),
 		fmt.Sprintf("ip netns delete %s", cid),
-		fmt.Sprintf("iptables -t nat -D POSTROUTING -s %s -o %s -m comment --comment "+gvisorbinaries.SockFormat()+" -j MASQUERADE", c.ip, dev, peer),
-		fmt.Sprintf("iptables -D FORWARD -i %s -o %s -j ACCEPT", dev, peer),
-		fmt.Sprintf("iptables -D FORWARD -o %s -i %s -j ACCEPT", dev, peer),
+	}
+	for _, rule := range netRules(c.ip, peer) {
+		cmds = append(cmds, fmt.Sprintf("iptables -w 10 -t %s -D %s", rule.table, rule.spec))
 	}
 
 	for _, cmd := range cmds {
@@ -758,9 +797,9 @@ func (c *Do) cleanupNet(cid, dev, resolvPath, hostnamePath, hostsPath string) {
 		}
 	}
 
-	tryRemove(resolvPath)
-	tryRemove(hostnamePath)
-	tryRemove(hostsPath)
+	for _, f := range files {
+		tryRemove(f)
+	}
 }
 
 func deviceNames(cid string) (string, string) {
@@ -774,11 +813,21 @@ func defaultDevice() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	parts := strings.Split(string(out), " ")
-	if len(parts) < 5 {
-		return "", fmt.Errorf("malformed %q output: %q", "ip route list default", string(out))
+	return parseDefaultDevice(string(out))
+}
+
+// parseDefaultDevice returns the interface of the first route in the output of
+// "ip route list default". Routes without a gateway, as on a point-to-point
+// interface, have no "via ADDRESS" before "dev NAME".
+func parseDefaultDevice(routes string) (string, error) {
+	first, _, _ := strings.Cut(routes, "\n")
+	fields := strings.Fields(first)
+	for i, field := range fields[:max(0, len(fields)-1)] {
+		if field == "dev" {
+			return fields[i+1], nil
+		}
 	}
-	return parts[4], nil
+	return "", fmt.Errorf("no default interface in %q", routes)
 }
 
 func deviceMTU(dev string) (int, error) {
