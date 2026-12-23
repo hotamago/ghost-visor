@@ -72,6 +72,126 @@ func TestReap(t *testing.T) {
 	ct.checkNumTuples(t, 0)
 }
 
+// TestReopenedConnection checks that a closed connection does not pass its NAT
+// and its state on to the next one from the same port.
+func TestReopenedConnection(t *testing.T) {
+	const synAck = header.TCPFlagSyn | header.TCPFlagAck
+	const rstAck = header.TCPFlagRst | header.TCPFlagAck
+	const finAck = header.TCPFlagFin | header.TCPFlagAck
+	type segment struct {
+		reply    bool
+		flags    header.TCPFlags
+		seq, ack uint32
+	}
+	open := []segment{
+		{false, header.TCPFlagSyn, 100, 0},
+		{true, synAck, 500, 101},
+		{false, header.TCPFlagAck, 101, 501},
+	}
+	for _, tc := range []struct {
+		name     string
+		segments []segment
+		// closed is whether a SYN must start a new connection.
+		closed bool
+	}{
+		{
+			name: "refused",
+			segments: []segment{
+				{false, header.TCPFlagSyn, 100, 0},
+				{true, rstAck, 0, 101},
+			},
+			closed: true,
+		},
+		{
+			name:     "reset, then a late segment",
+			segments: append(open[:3:3], segment{false, rstAck, 101, 501}, segment{true, header.TCPFlagAck, 501, 101}),
+			closed:   true,
+		},
+		{
+			name: "closed by both sides",
+			segments: append(open[:3:3],
+				segment{false, finAck, 101, 501},
+				segment{true, finAck, 501, 102},
+				segment{false, header.TCPFlagAck, 102, 502}),
+			closed: true,
+		},
+		{
+			name:     "connecting",
+			segments: open[:1],
+		},
+		{
+			name:     "established",
+			segments: open,
+		},
+		{
+			name:     "closed by one side",
+			segments: append(open[:3:3], segment{false, finAck, 101, 501}, segment{true, header.TCPFlagAck, 501, 102}),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := faketime.NewManualClock()
+			ct := ConnTrack{clock: clock}
+			ct.init()
+
+			client, server := netip.AddrFrom4([4]byte{1, 0, 0, 1}), netip.AddrFrom4([4]byte{1, 0, 0, 2})
+			clientPort, serverPort := uint16(5555), uint16(6666)
+			send := func(s segment) *conn {
+				t.Helper()
+				opts := genTCPOpts{seqNum: &s.seq, ackNum: &s.ack, flags: &s.flags}
+				if s.reply {
+					opts.srcAddr, opts.srcPort, opts.dstAddr, opts.dstPort = &server, &serverPort, &client, &clientPort
+				} else {
+					opts.srcAddr, opts.srcPort, opts.dstAddr, opts.dstPort = &client, &clientPort, &server, &serverPort
+				}
+				pkt := genTCPPacket(opts)
+				defer pkt.DecRef()
+				tuple := ct.getConnAndUpdate(pkt, true /* skipChecksumValidation */)
+				if tuple == nil {
+					t.Fatalf("segment %+v is not tracked", s)
+				}
+				tuple.conn.ConfigureNoopNAT(DNAT)
+				if !tuple.conn.finalize() {
+					t.Fatalf("segment %+v conflicts with another connection", s)
+				}
+				return tuple.conn
+			}
+
+			var first *conn
+			for _, s := range tc.segments {
+				c := send(s)
+				if first == nil {
+					first = c
+				} else if c != first {
+					t.Fatalf("segment %+v started a new connection", s)
+				}
+			}
+			ct.checkNumTuples(t, 2)
+
+			// A closed connection does not stay for as long as an open one.
+			if got, want := first.expiresIn() <= unestablishedTimeout, tc.closed || len(tc.segments) == 1; got != want {
+				t.Errorf("connection expires in %s, want a short timeout: %t", first.expiresIn(), want)
+			}
+
+			second := send(segment{false, header.TCPFlagSyn, 9000, 0})
+			if got := second != first; got != tc.closed {
+				t.Fatalf("SYN started a new connection: %t, want %t", got, tc.closed)
+			}
+			if !tc.closed {
+				return
+			}
+			if c := send(segment{true, synAck, 7000, 9001}); c != second {
+				t.Fatal("the answer does not belong to the new connection")
+			}
+			// Only the new connection is left, and it lasts.
+			ct.reapEverything()
+			ct.checkNumTuples(t, 2)
+			clock.Advance(2 * unestablishedTimeout)
+			ct.reapEverything()
+			ct.checkNumTuples(t, 2)
+		})
+	}
+}
+
 func TestWindowScaling(t *testing.T) {
 	tcs := []struct {
 		name        string

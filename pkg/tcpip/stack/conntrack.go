@@ -191,13 +191,53 @@ type conn struct {
 	//
 	// +checklocks:stateMu
 	replySeen bool
+	// superseded is set when a new connection takes the place of this closed one.
+	// Lookups then skip it and the reaper removes it, as if it had timed out.
+	//
+	// +checklocks:stateMu
+	superseded bool
+}
+
+// established returns whether a TCP connection is open in both directions. The
+// state alone does not tell: a late segment turns a reset connection back to
+// ResultAlive.
+//
+// +checklocksread:cn.stateMu
+func (cn *conn) established() bool {
+	return cn.tcb.State() == tcpconntrack.ResultAlive && cn.tcb.IsAlive()
+}
+
+// supersededBy returns whether pkt opens a new connection with the tuple of cn,
+// which has been closed or reset. If so, cn is retired. Otherwise the new
+// connection would inherit the NAT of the old one, which may have been sent by
+// another user or before the rules changed, and its closed state.
+//
+// Ref: net/netfilter/nf_conntrack_proto_tcp.c:nf_conntrack_tcp_packet()
+func (cn *conn) supersededBy(pkt *PacketBuffer) bool {
+	if pkt.TransportProtocolNumber != header.TCPProtocolNumber {
+		return false
+	}
+	const mask = header.TCPFlagSyn | header.TCPFlagAck | header.TCPFlagRst | header.TCPFlagFin
+	if header.TCP(pkt.TransportHeader().Slice()).Flags()&mask != header.TCPFlagSyn {
+		return false
+	}
+	cn.stateMu.Lock()
+	defer cn.stateMu.Unlock()
+	if cn.tcb.IsEmpty() || cn.tcb.IsAlive() {
+		return false
+	}
+	cn.superseded = true
+	return true
 }
 
 // timedOut returns whether the connection timed out based on its state.
 func (cn *conn) timedOut(now tcpip.MonotonicTime) bool {
 	cn.stateMu.RLock()
 	defer cn.stateMu.RUnlock()
-	if cn.tcb.State() == tcpconntrack.ResultAlive {
+	if cn.superseded {
+		return true
+	}
+	if cn.established() {
 		// Use the same default as Linux, which doesn't delete
 		// established connections for 5(!) days.
 		return now.Sub(cn.lastUsed) > establishedTimeout
@@ -212,10 +252,10 @@ func (cn *conn) expiresIn() time.Duration {
 	var timeout time.Duration
 	var lastUsed tcpip.MonotonicTime
 	cn.stateMu.RLock()
-	state := cn.tcb.State()
+	established := cn.established()
 	lastUsed = cn.lastUsed
 	cn.stateMu.RUnlock()
-	if state == tcpconntrack.ResultAlive {
+	if established {
 		timeout = establishedTimeout
 	} else {
 		timeout = unestablishedTimeout
@@ -540,7 +580,7 @@ func (ct *ConnTrack) getConnAndUpdate(pkt *PacketBuffer, skipChecksumValidation 
 		ct.mu.RUnlock()
 
 		now := ct.clock.NowMonotonic()
-		if t := bkt.connForTID(tid, now); t != nil {
+		if t := bkt.connForTID(tid, now); t != nil && !t.conn.supersededBy(pkt) {
 			return t
 		}
 
