@@ -42,6 +42,12 @@ func (errRevalidationStepDone) Error() string {
 // for revalidating again after symlinks are resolved and after changing to
 // different mounts.
 //
+// Mount points themselves are not revalidated. If the file below a mount was
+// replaced outside of the sandbox, e.g. by a program that renames a new
+// /etc/resolv.conf over the old one, revalidation would drop the mount and
+// expose the replacement. A path that crosses the mount does not depend on the
+// file below, so leave both alone.
+//
 // Preconditions:
 //   - fs.renameMu must be locked.
 //
@@ -61,13 +67,14 @@ func (fs *filesystem) revalidatePath(ctx context.Context, rpOrig resolvingPath, 
 }
 
 // revalidateOne does the same as revalidatePath, but checks a single dentry.
+// mnt is the mount in which the caller reached parent.
 //
 // Preconditions:
 //   - fs.renameMu must be locked.
 //   - parent must have up to date metadata.
 //
 // +checklocksread:fs.renameMu
-func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFilesystem, parent *dentry, name string, ds **[]*dentry) error {
+func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFilesystem, mnt *vfs.Mount, parent *dentry, name string, ds **[]*dentry) error {
 	// Skip revalidation for interop mode different than InteropModeShared or
 	// if the parent is synthetic (child must be synthetic too, but it cannot be
 	// replaced without first replacing the parent).
@@ -78,7 +85,7 @@ func (fs *filesystem) revalidateOne(ctx context.Context, vfsObj *vfs.VirtualFile
 	parent.childrenMu.Lock()
 	child, ok := parent.children[name]
 	parent.childrenMu.Unlock()
-	if !ok {
+	if !ok || mnt.HasMountAt(&child.vfsd) {
 		return nil
 	}
 
@@ -183,6 +190,11 @@ func (fs *filesystem) revalidateStep(ctx context.Context, rp resolvingPath, d *d
 		d.childrenMu.Unlock()
 		if !ok {
 			// child is not cached, no need to validate any further.
+			return nil, errRevalidationStepDone{}
+		}
+
+		if rp.Mount().HasMountAt(&child.vfsd) {
+			// The walk continues in the mount on child.
 			return nil, errRevalidationStepDone{}
 		}
 

@@ -1528,6 +1528,14 @@ retryFirst:
 	return mnt
 }
 
+// HasMountAt returns true if d is a mount point in mnt, so that a path that
+// reaches d continues in another mount.
+//
+// Preconditions: A reference is held on mnt, and d is not destroyed meanwhile.
+func (mnt *Mount) HasMountAt(d *Dentry) bool {
+	return d.isMounted() && mnt.vfs.mounts.Lookup(mnt, d) != nil
+}
+
 // getMountpoint returns the top mount for the given path.
 // If the path is not a mountpoint, it returns an error.
 //

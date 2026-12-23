@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	specs "github.com/opencontainers/runtime-spec/specs-go"
 	"gvisor.dev/gvisor/pkg/sentry/control/controlapi"
 	"gvisor.dev/gvisor/pkg/sentry/kernel/auth"
 	"gvisor.dev/gvisor/pkg/test/testutil"
@@ -258,6 +259,85 @@ func TestSharedVolumeFile(t *testing.T) {
 	want = want[:5]
 	if err := checkFile(conf, c, filename, want); err != nil {
 		t.Fatal(err.Error())
+	}
+}
+
+// TestSharedVolumeMountPointReplaced checks that a file mounted over a shared
+// file stays mounted when the file below is replaced outside of the sandbox.
+func TestSharedVolumeMountPointReplaced(t *testing.T) {
+	conf := testutil.TestConfig(t)
+	conf.Overlay2.Set("none")
+	conf.FileAccess = config.FileAccessShared
+
+	dir, err := os.MkdirTemp(testutil.TmpDir(), "mount-point-replaced-test")
+	if err != nil {
+		t.Fatalf("TempDir failed: %v", err)
+	}
+	defer os.RemoveAll(dir)
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatalf("error writing %q: %v", path, err)
+		}
+		return path
+	}
+	target := write("target", "original")
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("target", link); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+
+	spec := testutil.NewSpecWithArgs("sleep", "1000")
+	spec.Mounts = append(spec.Mounts, specs.Mount{
+		Type:        "bind",
+		Source:      write("cover", "cover"),
+		Destination: target,
+	})
+	_, bundleDir, cleanup, err := testutil.SetupContainer(spec, conf)
+	if err != nil {
+		t.Fatalf("error setting up container: %v", err)
+	}
+	defer cleanup()
+	c, err := New(conf, Args{
+		ID:        testutil.RandomContainerID(),
+		Spec:      spec,
+		BundleDir: bundleDir,
+	})
+	if err != nil {
+		t.Fatalf("error creating container: %v", err)
+	}
+	defer c.Destroy()
+	if err := c.Start(conf); err != nil {
+		t.Fatalf("error starting container: %v", err)
+	}
+
+	check := func(when string) {
+		t.Helper()
+		for _, path := range []string{target, link} {
+			if out, err := executeCombinedOutput(conf, c, nil, "/bin/cat", path); err != nil || string(out) != "cover" {
+				t.Errorf("%s: cat %q = %q, %v, want \"cover\"", when, path, out, err)
+			}
+		}
+	}
+	check("before")
+	if err := os.Rename(write("new", "replaced"), target); err != nil {
+		t.Fatalf("Rename failed: %v", err)
+	}
+	check("after rename")
+	if err := os.Remove(target); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+	check("after remove")
+
+	// Files next to the mount point still follow the host.
+	other := write("other", "one")
+	for _, want := range []string{"one", "two"} {
+		if err := os.Rename(write("new", want), other); err != nil {
+			t.Fatalf("Rename failed: %v", err)
+		}
+		if out, err := executeCombinedOutput(conf, c, nil, "/bin/cat", other); err != nil || string(out) != want {
+			t.Errorf("cat %q = %q, %v, want %q", other, out, err, want)
+		}
 	}
 }
 

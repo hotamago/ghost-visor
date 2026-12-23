@@ -469,7 +469,7 @@ func (fs *filesystem) doCreateAt(ctx context.Context, rp *vfs.ResolvingPath, dir
 	if parent.isDeleted() {
 		return linuxerr.ENOENT
 	}
-	if err := fs.revalidateOne(ctx, rp.VirtualFilesystem(), parent, name, &ds); err != nil {
+	if err := fs.revalidateOne(ctx, rp.VirtualFilesystem(), rp.Mount(), parent, name, &ds); err != nil {
 		return err
 	}
 
@@ -623,7 +623,7 @@ func (fs *filesystem) unlinkAt(ctx context.Context, rp *vfs.ResolvingPath, dir b
 	}
 
 	vfsObj := rp.VirtualFilesystem()
-	if err := fs.revalidateOne(ctx, vfsObj, parent, rp.Component(), &ds); err != nil {
+	if err := fs.revalidateOne(ctx, vfsObj, rp.Mount(), parent, rp.Component(), &ds); err != nil {
 		return err
 	}
 
@@ -1080,7 +1080,7 @@ afterTrailingSymlink:
 	if mayCreate && rp.MustBeDir() {
 		return nil, linuxerr.EISDIR
 	}
-	if err := fs.revalidateOne(ctx, rp.VirtualFilesystem(), parent, rp.Component(), &ds); err != nil {
+	if err := fs.revalidateOne(ctx, rp.VirtualFilesystem(), rp.Mount(), parent, rp.Component(), &ds); err != nil {
 		return nil, err
 	}
 	// Determine whether or not we need to create a file.
@@ -1571,10 +1571,10 @@ func (fs *filesystem) RenameAt(ctx context.Context, rp *vfs.ResolvingPath, oldPa
 	}
 
 	vfsObj := rp.VirtualFilesystem()
-	if err := fs.revalidateOne(ctx, vfsObj, newParent, newName, &ds); err != nil {
+	if err := fs.revalidateOne(ctx, vfsObj, mnt, newParent, newName, &ds); err != nil {
 		return err
 	}
-	if err := fs.revalidateOne(ctx, vfsObj, oldParent, oldName, &ds); err != nil {
+	if err := fs.revalidateOne(ctx, vfsObj, mnt, oldParent, oldName, &ds); err != nil {
 		return err
 	}
 
